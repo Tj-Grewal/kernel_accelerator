@@ -1,0 +1,27 @@
+<?xml version="1.0" standalone="yes"?>
+<event_configuration family="19" modellow="00" modelhigh="ff" version="2">
+  <core subtype="pmu_raw_a">
+    <event ctl="ff00" name="$TSC"></event>
+    <event ctl="ff02" name="$APerf" aperf="T"></event>
+    <event ctl="ff03" name="$MPerf" mperf="T"></event>
+
+    <event ctl="0x410076" name="$CpuCyclesUser"></event>
+    <event ctl="0x4100C0" name="$RetdInstUser"></event>
+    <event ctl="0x420076" name="$CpuCyclesKernel"></event>
+    <event ctl="0x4200C0" name="$RetdInstKernel"></event>
+  </core>
+
+  <core subtype="pmu_raw_b">
+    <event ctl="0x4300C3" name="$RetdBrInstMispred"></event>
+
+    <metric name="Retired Instructions" expression="($RetdInstUser + $RetdInstKernel)"></metric>
+    <metric name="CPU Cycles" expression="($CpuCyclesUser + $CpuCyclesKernel)"></metric>
+    <metric name="Branch Mispredictions" expression="$RetdBrInstMispred"></metric>
+    <metric name="IPC (Sys + User)" expression="($RetdInstUser + $RetdInstKernel)/($CpuCyclesUser + $CpuCyclesKernel)"></metric>
+  </core>
+
+  <l3 subtype="pmu_raw_l3">
+    <event ctl="0x0300c00000400104" name="$L3Miss"></event>
+    <metric name="L3 Miss" expression="$L3Miss"></metric>
+  </l3>
+</event_configuration>

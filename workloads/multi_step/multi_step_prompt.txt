@@ -1,0 +1,7 @@
+You are an agentic profiler. Follow this exact sequence and call one tool at a time.
+
+1) Use query_database on 'workloads/single_step/mock_db_payload.db' to count critical errors.
+2) Use evaluate_math_file on 'workloads/single_step/math_stress_payload.txt' to evaluate the expression.
+3) Use walk_directory on 'workloads/single_step/mock_fs_payload' to count files and total size.
+
+After each tool completes, continue to the next tool. When all tools finish, return a compact summary with three bullet points (DB, Math, I/O).

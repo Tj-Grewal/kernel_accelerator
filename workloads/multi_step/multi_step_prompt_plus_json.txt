@@ -1,0 +1,8 @@
+You are an agentic profiler. Follow this exact sequence and call one tool at a time.
+
+1) Use query_database on 'workloads/single_step/mock_db_payload.db' to count critical errors.
+2) Use parse_json_payload on 'workloads/single_step/json_stress_payload.json' to summarize structure.
+3) Use evaluate_math_file on 'workloads/single_step/math_stress_payload.txt' to evaluate the expression.
+4) Use walk_directory on 'workloads/single_step/mock_fs_payload' to count files and total size.
+
+After each tool completes, continue to the next tool. When all tools finish, return a compact summary with four bullet points (DB, JSON, Math, I/O).

@@ -1,0 +1,44 @@
+
+AMDuProfPcm Report
+
+Processor Name:,AMD Ryzen 7 5800X 8-Core Processor             
+System:,Family(0x19) Model(0x21) Stepping(0x2)
+Number of Sockets :,1
+Number of Core Complexes(CCX) :,1
+Number of Cores :,8
+Number of Threads :,16
+SMT Enabled in HW:,True
+
+CPU Topology:
+Socket, CCX, Core(s)
+0,0, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+
+Core P0 state frequency (MHz):,3800.000000
+Multiplex interval (ms):,100
+Data Collection Driver:,MSR Driver
+Version:,5.2.431.0 (Public)
+
+Hypervisor Info:
+Hypervisor Enabled:,False
+Command:,"AMDuProfPcm -i .\profiling\uprof_pmu_windows.xml -C -a -o .\results\uprof_db_trial.csv -- .\tools\db_retrieval\db_lookup_baseline.exe .\workloads\single_step\mock_db_payload.db"
+
+Abbreviation :
+IPC    : Instructions Per CPU Cycle
+CPI    : CPU Cycles Per Instructions
+pti    : Per Thousand Instructions
+ptc    : Per Thousand CPU Cycles
+pto    : Per Thousand Operations
+
+Profile Time: 2026/03/23 19:05:20:807
+CORE METRICS
+Metric,System (Aggregated)
+Retired Instructions,9136716685.00
+CPU Cycles,4548635115.00
+Branch Mispredictions,23148179.00
+IPC (Sys + User),2.01
+
+L3 METRICS
+Metric,System (Aggregated)
+L3 Miss,35929832.00
+
+

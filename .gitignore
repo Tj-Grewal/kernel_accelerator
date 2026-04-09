@@ -1,0 +1,22 @@
+# =========================
+# Benchmarking Payloads
+# =========================
+workloads/single_step/mock_fs_payload/
+workloads/single_step/mock_db_payload.db
+
+
+# =========================
+# Python & Environment
+# =========================
+__pycache__/
+*.pyc
+.env
+.venv/
+
+# =========================
+# Windows build artifacts
+# =========================
+*.exe
+
+.venv
+__pycache__

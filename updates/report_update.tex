@@ -1,0 +1,472 @@
+\documentclass[10pt, letterpaper]{article}
+
+% --- Essential Packages ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\singlespacing
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage{amsmath}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titlespacing*{\section}{0pt}{10pt}{5pt}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+\titlespacing*{\subsection}{0pt}{8pt}{4pt}
+
+\title{\textbf{Beyond the GPU: A Microarchitectural Analysis of CPU-Side Bottlenecks in LLM Agentic Tool-Calling Workflows}\\[4pt]\large Final Project Report}
+\author{TJ}
+\date{April 10, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+As Large Language Models (LLMs) evolve from static question-answering systems into autonomous \emph{agents} capable of invoking external tools, the runtime bottleneck shifts away from GPU-bound matrix arithmetic and onto the host CPU. Agentic workflows require the CPU to parse JSON payloads, execute database queries, traverse filesystems, and reassemble prompt context between successive GPU inference rounds. These operations are fundamentally branch-heavy, serial, and I/O-bound---characteristics that are poorly served by modern superscalar, out-of-order CPUs optimized for instruction-level parallelism.
+
+This report presents a first-principles microarchitectural characterization of the CPU-side overhead in a representative agentic tool-calling pipeline. We deploy a Qwen2.5-7B-Instruct model locally, equip it with four distinct C++ tool kernels (mathematical expression evaluation, JSON parsing, SQLite full-table scanning, and recursive directory traversal), and measure hardware performance counters (IPC, LLC misses, branch mispredictions) during isolated CPU execution windows. We further evaluate targeted microarchitectural optimizations---AVX2 SIMD vectorization, software prefetching, cache-aware blocking, and iterative parser restructuring---across single-step, multi-step, and concurrent workloads.
+
+Using direct tool timing, tool execution accounts for 7.47\% of end-to-end wall time in the 4-step workflow while LLM orchestration dominates latency; bypassing LLM routing via a direct pipeline reduces request latency by 92.49\%. Under concurrent load, prefetch-128 lowers tail latency (P95/P99) by about 3\% but raises median/mean latency by about 3--4\%, indicating a mixed tradeoff. These findings confirm that agentic tool kernels still resemble datacenter RPC and analytics primitives rather than traditional ML compute, while orchestration costs dominate end-to-end latency in this deployment.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%===========================================================================
+\section{Introduction and Motivation}
+%===========================================================================
+
+The emergence of \emph{agentic AI} represents a fundamental shift in how Large Language Models are deployed. Rather than passively generating text in response to prompts, modern LLMs autonomously plan multi-step workflows, invoke external tools (e.g., calculators, databases, code interpreters), and iteratively refine their outputs based on tool results~\cite{raj2025cpu}. This transition introduces a new class of performance bottleneck: the CPU-side tool execution pipeline.
+
+\subsection{The Agentic Bottleneck}
+
+In a conventional LLM serving pipeline, the dominant cost is the GPU forward pass---matrix multiplications over billions of parameters. Extensive research has optimized this path through quantization, custom tensor cores, and batched inference~\cite{liao2025kernelevolve}. However, agentic workflows interleave GPU inference with CPU-intensive operations:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{Prompt serialization:} Converting structured tool schemas and multi-turn history into tokenized input sequences via Byte-Pair Encoding (BPE).
+    \item \textbf{Tool-call parsing:} Extracting structured JSON from the LLM's free-form text output, including error handling for malformed or truncated responses.
+    \item \textbf{Tool execution:} Running the actual tool logic---database queries, file operations, mathematical computation---on the host CPU.
+    \item \textbf{Context reassembly:} Appending tool results to the conversation history and re-tokenizing for the next inference round.
+\end{enumerate}
+
+Raj et al.~\cite{raj2025cpu} found that in representative agentic workloads, CPU tool processing can dominate up to 90.6\% of end-to-end latency, and that throughput saturation often stems from CPU-side limits (core over-subscription, cache coherence, synchronization) rather than GPU capacity.
+
+\subsection{Research Questions}
+
+This project addresses two core questions:
+\begin{itemize}[noitemsep]
+    \item \textbf{RQ1:} Which CPU microarchitectural resources (instruction throughput, branch prediction, cache hierarchy) are most stressed by each class of agentic tool kernel?
+    \item \textbf{RQ2:} How does the microarchitectural overhead compound across multi-step tool chains, and can targeted hardware-aware optimizations (SIMD, prefetching, cache blocking) meaningfully reduce latency?
+\end{itemize}
+
+%===========================================================================
+\section{Background: CPU Microarchitecture Primer}
+%===========================================================================
+
+To interpret the experimental results, we briefly review the CPU subsystems under study.
+
+\subsection{Instructions Per Cycle (IPC)}
+
+IPC measures how effectively a CPU utilizes its execution resources. A modern out-of-order superscalar processor can theoretically retire 4--8 instructions per cycle, but real-world IPC depends on the workload's instruction mix, data dependencies, and stall frequency. A workload with IPC~$< 1.0$ indicates severe pipeline stalls---the CPU's execution units are idle most of the time, starved for work or data.
+
+\subsection{Branch Prediction and Misprediction}
+
+Modern CPUs speculatively execute instructions along a predicted branch path. When the prediction is wrong, all speculative work is discarded and the pipeline is flushed---wasting approximately 15--20 cycles per misprediction on current x86 processors~\cite{chen2025detecting}. Workloads with deeply nested conditional logic (e.g., recursive parsers, string matching) produce unpredictable branch patterns that defeat even sophisticated predictors like TAGE.
+
+\subsection{Last-Level Cache (LLC) Misses}
+
+The LLC (typically L3, shared across cores) is the final on-chip buffer before main memory. An LLC miss triggers a DRAM access costing 60--100~ns (approximately 200--400 cycles at 3--4~GHz). Workloads with large, random-access working sets---such as scanning a multi-hundred-megabyte database---overwhelm the LLC capacity, causing frequent misses that stall the memory pipeline.
+
+\subsection{Software Prefetching and Cache Blocking}
+
+Software prefetching (\texttt{\_\_builtin\_prefetch}) instructs the CPU to begin loading a cache line from DRAM before the data is actually needed, hiding memory latency for predictable access patterns. Cache blocking reorganizes computation into fixed-size chunks that fit within the LLC, improving temporal locality by ensuring data is reused before eviction.
+
+%===========================================================================
+\section{Experimental Setup}
+%===========================================================================
+
+\subsection{Hardware and Software Environment}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Experimental hardware and software configuration.}
+\label{tab:hw-config}
+\begin{tabular}{ll}
+\toprule
+Component & Specification \\
+\midrule
+Operating System & Windows 10 (64-bit) \\
+CPU & AMD Ryzen 7 5800X (8 cores / 16 threads, 64\,GB DDR4) \\
+GPU & NVIDIA GeForce RTX 3090 (24\,GB) \\
+Python & 3.10.6 (venv), PyTorch 2.5.1+cu121 \\
+LLM & Qwen2.5-7B-Instruct (float16, SDPA attention) \\
+Profiling & AMD \textmu Prof PCM (PMU counters) + direct tool wall timing \\
+C++ Compiler & g++ (MinGW) with \texttt{-O3} optimization \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Model Deployment}
+
+The Qwen2.5-7B-Instruct model (approximately 14\,GB in float16 precision) was loaded via HuggingFace \texttt{transformers} with \texttt{device\_map="auto"} and PyTorch Scaled Dot-Product Attention (SDPA). The model remains GPU-resident throughout all experiments, eliminating cold-start weight-loading penalties. We enforce CUDA-only loading (the server aborts if no CUDA device is available) and pin execution to \texttt{cuda:0} using a CUDA-enabled PyTorch build. A custom FastAPI/Uvicorn ASGI server handles HTTP requests, tool routing, and profiling orchestration.
+
+\subsection{Tool Suite}
+
+We implemented four C++ tool kernels, each designed to stress a distinct CPU subsystem:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{Mathematical Expression Evaluator (compute-bound):} A recursive descent parser evaluating a 200,000-operation arithmetic expression. The deeply nested \texttt{if/else} control flow for operator dispatch produces highly unpredictable branches.
+
+    \item \textbf{JSON Structural Parser (mixed):} A hand-written JSON parser that traverses a large payload ($\sim$10\,MB), counting structural tokens (\texttt{\{}, \texttt{[}, \texttt{:}, \texttt{,}, \texttt{"}), strings, numbers, booleans, and nulls. The character-by-character scan is both branch-heavy and memory-intensive.
+
+    \item \textbf{SQLite Full-Table Scanner (memory-bound):} Executes \texttt{SELECT ... WHERE log\_message LIKE '\%CRITICAL ERROR\%'} against a $\sim$500\,MB database (5 million rows). The \texttt{LIKE} operator forces byte-by-byte string comparison, combining sequential memory access (prefetcher-friendly) with unpredictable branching (predictor-hostile).
+
+    \item \textbf{Recursive Directory Traversal (I/O-bound):} Uses C++17 \texttt{std::filesystem} to crawl a synthetic directory tree ($\sim$5,000 files across 5 depth levels), triggering OS system calls for each inode metadata query.
+\end{enumerate}
+
+The multi-step workflow uses the SQLite \texttt{LIKE} baseline, while cache-blocking and prefetch variants operate on the scan kernel for controlled microarchitectural comparison.
+
+\subsubsection{Optimization Variants}
+
+For each tool class, we implemented one or more microarchitectural optimization variants:
+
+\begin{itemize}[noitemsep]
+    \item \textbf{Math---AVX2:} SIMD-accelerated character classification (32 bytes/cycle) before recursive parsing.
+    \item \textbf{Math---Iterative:} Explicit stack replacing recursive descent, reducing call-stack overhead and potentially improving branch prediction by linearizing control flow.
+    \item \textbf{JSON---AVX2:} \texttt{\_mm256\_cmpeq\_epi8} structural character counting over 32-byte chunks, followed by standard serial parsing.
+    \item \textbf{DB---Blocked scan:} Fixed-size block processing (4\,KB, 16\,KB, 64\,KB) of each row's text to improve cache line reuse.
+    \item \textbf{DB---Software prefetch:} \texttt{\_\_builtin\_prefetch} with look-ahead distances of 32, 64, 128, and 256 bytes during substring search.
+\end{itemize}
+
+\subsection{Profiling Methodology}
+
+On Windows, hardware performance counters were captured via AMD \textmu Prof PCM, which wraps each C++ tool subprocess and samples:
+\begin{itemize}[noitemsep]
+    \item \textbf{CPU Cycles} and \textbf{Retired Instructions} $\rightarrow$ IPC = Instructions / Cycles
+    \item \textbf{Branch Mispredictions} (retired conditional branch misses)
+    \item \textbf{L3 Cache Misses} (LLC total cache misses)
+\end{itemize}
+
+\noindent\textit{Measurement note:} Tokenizer-level parallelism was explicitly disabled (\texttt{TOKENIZERS\_PARALLELISM=false}) to ensure single-threaded CPU measurement fidelity. Each tool binary is invoked via \texttt{subprocess.run()} with explicit timeouts. Wall time is taken from the tool-emitted \texttt{wall\_ns} (high-resolution clock) in direct mode, while AMDuProf runs are used only for PMU counters because wrapper overhead dominates short tools. The \texttt{tool\_profile\_mode} flag selects direct vs. uProf runs, and \texttt{metrics\_valid} records PMU availability.
+
+%===========================================================================
+\section{Milestone 1: Infrastructure Validation}
+%===========================================================================
+
+Before characterizing tool workloads, we validated the profiling harness by measuring the CPU overhead of LLM tokenization---the serialization step that converts text prompts into integer token sequences.
+
+We compared two extremes:
+\begin{itemize}[noitemsep]
+    \item \textbf{Baseline:} A minimal prompt (``Say the word `Hi'\,'') generating 5 tokens.
+    \item \textbf{Stress test:} A simulated agentic context with $\sim$16,000 characters of mock server logs.
+\end{itemize}
+
+The stress test produced proportionate increases in total instructions and LLC misses, confirming that the profiling pipeline correctly attributes CPU work to the measured window. The tokenizer's BPE algorithm involves extensive hash-table lookups and regex-based splitting, which produce the expected cache miss and branch misprediction signatures.
+
+%===========================================================================
+\section{Milestone 2: Single-Step Tool Characterization}
+%===========================================================================
+
+\subsection{Baseline Comparison Across Tool Classes}
+
+Table~\ref{tab:single-step} presents the microarchitectural profile for each tool class in isolation.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Single-step tool characterization (direct wall timing + AMDuProf PMU counters, refreshed rerun batch).}
+\label{tab:single-step}
+\begin{tabular}{lrrrr}
+\toprule
+Tool Class & Wall Time (ms) & IPC & Branch Misses & LLC Misses \\
+\midrule
+Math (baseline)   & 48.3  & 0.566 & 4,466,213  & 20,272,255  \\
+Math (AVX2)       & 48.3  & 0.692 & 5,107,793  & 31,636,243  \\
+Math (iterative)  & 40.3  & 0.827 & 4,899,418  & 30,376,571  \\
+JSON (baseline)   & 22.5  & 0.626 & 4,516,426  & 19,028,842  \\
+JSON (AVX2)       & 15.8  & 0.657 & 3,662,454  & 17,792,701  \\
+IO walker         & 126.4 & 0.622 & 3,110,748  & 27,654,171  \\
+DB scan (baseline)& 683.9 & 1.535 & 4,739,636  & 29,103,297  \\
+DB (block 4K)     & 682.5 & 1.785 & 8,299,307  & 29,685,293  \\
+DB (block 16K)    & 683.5 & 0.603 & 4,538,054  & 44,659,501  \\
+DB (block 64K)    & 688.2 & 1.252 & 6,290,041  & 32,256,503  \\
+DB (prefetch 32B) & 672.5 & 0.697 & 4,551,665  & 30,494,619  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Wall times are the mean of 10 direct runs; PMU columns use the median of 5 AMDuProf runs to reduce outlier sensitivity.
+
+\subsection{Analysis: The Microarchitectural ``Bottleneck Map''}
+
+\paragraph{Compute-bound tools (Math, JSON):} IPC values of roughly 0.57--0.83 still indicate pipeline underutilization---the CPU retires fewer than one instruction per cycle on average in parser-heavy kernels. Branch mispredictions remain high because operator/character dispatch is data dependent, and recursive or branchy scan logic provides limited instruction-level parallelism.
+
+\paragraph{Memory-bound tools (DB scan):} The DB scanner still reaches higher IPC than parser kernels (up to about 1.54 for baseline scan) because its access pattern is predominantly sequential. However, it remains branch- and cache-intensive due to substring matching across large row payloads.
+
+\paragraph{I/O-bound tools (Directory traversal):} The filesystem walker spends the majority of its time in kernel-space blocking on OS system calls (\texttt{stat}, \texttt{readdir}). IPC remains low (0.670) because user-space instructions are scarce between syscall boundaries---the CPU is simply waiting for the OS to return.
+
+\subsection{Optimization Variant Analysis}
+
+\paragraph{Iterative math parser:} Replacing recursion with an explicit stack reduces wall time by 16.5\% (48.3$\,$ms $\rightarrow$ 40.3$\,$ms). The speedup remains robust across repeated direct runs, indicating reduced control-flow overhead in the iterative implementation.
+
+\paragraph{AVX2 JSON parser:} The SIMD structural scan reduces wall time by 29.6\% (22.5$\,$ms $\rightarrow$ 15.8$\,$ms), with lower branch misses and LLC misses in the PMU medians. In this workload, the vectorized pre-pass is on the critical path and delivers a clear throughput benefit.
+
+\paragraph{DB scan variants:} Blocked sizes are near parity with scan baseline (within about $\pm$0.7\%), while prefetch-distance tuning yields a small best case at prefetch-32 (about 1.7\% faster than baseline scan).
+
+%===========================================================================
+\section{Milestone 3: Multi-Step Workflow Profiling}
+%===========================================================================
+
+\subsection{Experimental Design}
+
+The multi-step workflow chains four tools in a single request: DB query $\rightarrow$ JSON parse $\rightarrow$ math evaluation $\rightarrow$ directory traversal. Between each tool step, the LLM performs a GPU inference round to interpret the tool result and decide the next action.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Multi-step workflow metrics (4-tool chain, ReportFinal Token120; mean of 3 direct-mode runs).}
+\label{tab:multistep}
+\begin{tabular}{lr}
+\toprule
+Metric & Value \\
+\midrule
+Request wall time (ms)     & 15,098  \\
+Tool wall time (ms)        & 1,128   \\
+Python window (ms)         & 16.59   \\
+GPU inference time (ms)    & $\sim$11,656 \\
+\midrule
+Tool share of wall time    & 7.47\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Tool execution accounts for 7.47\% of total request wall time when using direct tool timing, with GPU inference ($\sim$11.7s across 4 rounds) dominating latency. The remaining time is attributable to orchestration overhead (tokenization, routing, serialization). PMU counters are omitted here because direct mode does not collect hardware telemetry; single-step AMDuProf runs provide the microarchitectural signatures.
+
+\subsection{Pipeline Mode Comparison: LLM vs. Direct}
+
+To isolate the overhead of LLM-based tool orchestration, we implemented a ``direct pipeline'' mode that executes the same four-tool chain without any LLM inference.
+
+\begin{table}[H]
+\centering
+\small
+\caption{LLM-routed vs. direct pipeline execution (4 tool steps; mean of 3 runs).}
+\label{tab:pipeline-compare}
+\begin{tabular}{lrrr}
+\toprule
+Mode & Request Wall (ms) & Tool Wall (ms) & Python Window (ms) \\
+\midrule
+LLM tool routing & 15,098 & 1,128 & 16.59 \\
+Direct pipeline  & 1,134 & 1,131 & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The direct pipeline reduces request wall time by \textbf{92.49\%} while preserving essentially all tool work. This demonstrates that the LLM's orchestration overhead---primarily multi-round GPU inference---dominates end-to-end latency for deterministic tool chains. For workflows where the tool sequence is known \emph{a priori}, direct pipeline execution eliminates this overhead entirely.
+
+%===========================================================================
+\section{Milestone 4: Targeted Optimizations}
+%===========================================================================
+
+\subsection{DB Scan: Software Prefetching}
+
+We compiled the scan-based DB tool with explicit software prefetch instructions (\texttt{\_\_builtin\_prefetch}) and evaluated prefetch variants under concurrent scaling. For the 128-byte look-ahead variant, pooled results over 3 repeats (60 requests total, 4 workers) show reduced tail latency but increased median and mean latency:
+
+\begin{table}[H]
+\centering
+\small
+\caption{Scaling comparison: baseline vs. prefetch-128 (60 requests pooled across 3 repeats, concurrency 4; direct tool timing).}
+\label{tab:scaling}
+\begin{tabular}{lrrrr}
+\toprule
+Metric (ms) & Baseline & Prefetch-128 & $\Delta$ (ms) & $\Delta$ (\%) \\
+\midrule
+P50  & 54,708 & 56,461 & $+1,753$ & $+3.2$ \\
+P95  & 58,324 & 56,639 & $-1,685$ & $-2.9$ \\
+P99  & 58,499 & 56,670 & $-1,829$ & $-3.1$ \\
+Mean & 54,506 & 56,449 & $+1,943$ & $+3.6$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tail latency improves (P95/P99) but the median and mean regress, indicating that prefetching reduces worst-case stalls while adding overhead to the common case. Under contention, scheduling noise and cache pollution likely dilute the benefit for typical requests.
+
+\subsection{DB Scan: Cache Blocking}
+
+\begin{table}[H]
+\centering
+\small
+\caption{DB scan blocking variants (single-step).}
+\label{tab:db-blocked}
+\begin{tabular}{lrrrr}
+\toprule
+Variant & Wall Time (ms) & IPC & Branch Misses & LLC Misses \\
+\midrule
+Scan baseline & 683.9 & 1.535 & 4,739,636 & 29,103,297  \\
+Block-4K      & 682.5 & 1.785 & 8,299,307 & 29,685,293  \\
+Block-16K     & 683.5 & 0.603 & 4,538,054 & 44,659,501  \\
+Block-64K     & 688.2 & 1.252 & 6,290,041 & 32,256,503  \\
+Prefetch-32   & 672.5 & 0.697 & 4,551,665 & 30,494,619  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Blocked variants remain near baseline for this dataset, while prefetch-distance tuning provides a small best case at 32-byte look-ahead. The results imply that this scan's sequential access already exploits cache locality well, leaving only incremental headroom for kernel-side tuning.
+
+\subsection{JSON and Math SIMD Variants}
+
+AVX2 variants reduce wall time in the direct benchmarks where vectorized work is on the critical path: JSON AVX2 is 29.6\% faster than baseline (22.5$\,$ms $\rightarrow$ 15.8$\,$ms), while Math AVX2 is effectively neutral in this rerun batch. The iterative math parser remains the strongest gain (16.5\%), indicating that removing recursion overhead can outweigh branch prediction penalties.
+
+%===========================================================================
+\section{Milestone 5: Scaling Under Concurrency}
+%===========================================================================
+
+We evaluated how the tool-calling pipeline behaves under concurrent load by issuing 20 multi-step requests simultaneously across 4 worker threads. Key observations:
+
+\begin{itemize}[noitemsep]
+    \item Mean request latency increases from $\sim$15.1s (single-request Token120 mean) to $\sim$54.5s (concurrency 4 baseline), a $\sim$3.6$\times$ increase indicating queueing and resource contention.
+    \item Direct-mode scaling does not capture PMU counters; earlier uProf runs showed large counter variance under concurrency, so microarchitectural trends should be interpreted cautiously.
+    \item Prefetch-128 improves P95/P99 by about 3\% but increases P50/mean by about 3--4\%, indicating a tail-latency vs. throughput tradeoff.
+\end{itemize}
+
+%===========================================================================
+\section{Discussion}
+%===========================================================================
+
+\subsection{Agentic Tool Kernels as Datacenter Primitives}
+
+Our results support the hypothesis from Raj et al.~\cite{raj2025cpu} that agentic tool kernels behave more like datacenter RPC and analytics primitives than ML compute kernels. The key signatures are:
+
+\begin{itemize}[noitemsep]
+    \item \textbf{Low IPC (roughly 0.57--1.54):} Comparable to web server request handling and database query processing, not GPU-offloadable tensor operations.
+    \item \textbf{Branch-dominated execution:} 2.8--4.5M mispredictions per tool invocation, driven by unpredictable data-dependent control flow.
+    \item \textbf{Selective SIMD benefit:} Vectorization helps when it replaces work on the critical path (e.g., JSON AVX2), but irregular control flow still limits absolute gains.
+\end{itemize}
+
+\subsection{Where Optimization Should Focus}
+
+Our experiments suggest that the most impactful optimizations for agentic CPU work are:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{Pipeline orchestration overhead (92.49\% reduction):} Eliminating unnecessary LLM inference rounds when the tool chain is deterministic.
+    \item \textbf{Algorithm restructuring + SIMD (selective wall-time reduction):} Iterative parsing and JSON AVX2 deliver the largest single-step gains.
+    \item \textbf{Cache-aware blocking (no improvement observed):} Blocked scans regress slightly for this dataset, indicating the baseline already streams efficiently.
+    \item \textbf{Software prefetching (mixed impact):} Prefetch-128 lowers P95/P99 by about 3\% but raises P50/mean by about 3--4\% under concurrency.
+\end{enumerate}
+
+\subsection{Limitations}
+
+\begin{itemize}[noitemsep]
+    \item Single-step values are averages over 10 direct runs (timing) and 3 AMDuProf runs (PMU), but multi-step and pipeline metrics are based on 3 runs, and scaling variants are single runs; additional repetitions would strengthen confidence intervals.
+    \item PMU data was captured at the subprocess level (including process creation overhead), not at the kernel-instruction level.
+    \item Direct-mode runs do not collect PMU counters, so multi-step and scaling analyses rely on timing-only metrics.
+    \item The study is limited to a single CPU architecture (AMD Zen); Intel microarchitectures may exhibit different prefetch and branch-prediction behavior.
+\end{itemize}
+
+%===========================================================================
+\section{Conclusion}
+%===========================================================================
+
+This project provides a microarchitectural characterization of the CPU-side bottleneck in LLM agentic workflows. By deploying a local Qwen2.5-7B model with four distinct C++ tool kernels and measuring hardware performance counters, we demonstrate that:
+
+\begin{enumerate}[noitemsep]
+    \item With direct tool timing, tool execution accounts for 7.47\% of multi-step wall time; GPU inference dominates, and a direct pipeline cuts latency by 92.49\%.
+    \item Compute-bound tools (parsers) still exhibit low IPC and branch-heavy control flow, while DB scan variants remain branch- and cache-intensive.
+    \item Algorithmic changes yield the largest single-step gains: JSON AVX2 improves wall time by 29.6\% and the iterative math parser by 16.5\%; cache blocking remains near parity for this dataset.
+    \item Prefetching improves tail latency but increases median/mean under concurrency, indicating a tradeoff that warrants further tuning.
+\end{enumerate}
+
+These findings motivate a shift in AI infrastructure optimization---away from exclusive GPU focus and toward CPU-side tool-kernel engineering, including branchless parsing algorithms, cache-aware data layouts, and intelligent pipeline orchestration that minimizes unnecessary LLM inference rounds.
+
+%===========================================================================
+\section*{Appendix A: Supplementary Figures}
+%===========================================================================
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{results/four_way_tool_class_comparison_updated.png}
+    \caption{Four-way comparison of tool classes: total instructions, CPU time, IPC, and microarchitectural misses (log scale).}
+    \label{fig:four-way}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{results/legacy_vs_updated_wall_time.png}
+    \caption{Legacy (narrow Python window) versus updated (full request wall time) timing semantics, illustrating the importance of measurement scope.}
+    \label{fig:legacy-vs-updated}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{results/db_run_stability_updated.png}
+    \caption{DB query run stability across all recorded valid rows, showing PMU counter variance under repeated execution.}
+    \label{fig:db-stability}
+\end{figure}
+
+%===========================================================================
+\section*{Appendix B: Experimental Commands}
+%===========================================================================
+
+\begin{verbatim}
+# Build all C++ tool variants
+powershell -ExecutionPolicy Bypass -File .\scripts\build_tools_windows.ps1
+
+# Multi-step + JSON workflow
+.\.venv\Scripts\python.exe .\src\test.py
+
+# Direct pipeline (bypass LLM)
+.\.venv\Scripts\python.exe .\src\run_direct_pipeline.py
+
+# Scaling baseline (20 requests, concurrency 4)
+.\.venv\Scripts\python.exe .\src\scaling_benchmark.py \
+    --prompt-file workloads\multi_step\multi_step_prompt_plus_json.txt \
+    --requests 20 --concurrency 4 --max-tool-steps 4 \
+    --tool-profile-mode direct \
+    --test-name "Scaling Baseline (Direct Tools)"
+
+# Scaling with prefetch-128
+.\.venv\Scripts\python.exe .\src\scaling_benchmark.py \
+    --prompt-file workloads\multi_step\multi_step_prompt_plus_json.txt \
+    --requests 20 --concurrency 4 --max-tool-steps 4 \
+    --tool-profile-mode direct \
+    --test-name "Scaling Prefetch128 (Direct Tools)" \
+    --tool-variants '{"query_database":"prefetch128"}'
+\end{verbatim}
+
+%===========================================================================
+\begin{thebibliography}{9}
+\small
+
+\bibitem{raj2025cpu}
+Ritik Raj, Hong Wang, and Tushar Krishna.
+\newblock ``A CPU-Centric Perspective on Agentic AI.''
+\newblock \emph{arXiv preprint arXiv:2511.00739} (2025).
+
+\bibitem{liao2025kernelevolve}
+Gang Liao et al.
+\newblock ``KernelEvolve: Scaling Agentic Kernel Coding for Heterogeneous AI Accelerators at Meta.''
+\newblock \emph{arXiv preprint arXiv:2512.23236} (2025).
+
+\bibitem{zhai2026toolcaching}
+Yi Zhai, Dian Shen, Junzhou Luo, and Bin Yang.
+\newblock ``ToolCaching: Towards Efficient Caching for LLM Tool-calling.''
+\newblock \emph{arXiv preprint arXiv:2601.15335} (2026).
+
+\bibitem{chen2025detecting}
+Ziji Chen, Steven W. D. Chien, Peng Qian, and Noa Zilberman.
+\newblock ``Detecting Anomalies in Machine Learning Infrastructure via Hardware Telemetry.''
+\newblock \emph{arXiv preprint arXiv:2510.26008} (2025).
+
+\end{thebibliography}
+
+\end{document}

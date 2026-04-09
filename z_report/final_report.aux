@@ -1,0 +1,94 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{raj2025cpu}
+\citation{liao2025kernelevolve}
+\citation{raj2025cpu}
+\citation{chen2025detecting}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction and Motivation}{3}{section.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.1}The Agentic Bottleneck}{3}{subsection.1.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.2}Research Questions}{3}{subsection.1.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background: CPU Microarchitecture Primer}{3}{section.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Instructions Per Cycle (IPC)}{3}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Branch Prediction and Misprediction}{3}{subsection.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Last-Level Cache (LLC) Misses}{3}{subsection.2.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.4}Software Prefetching and Cache Blocking}{4}{subsection.2.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Experimental Setup}{4}{section.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Hardware and Software Environment}{4}{subsection.3.1}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Experimental hardware and software configuration.}}{4}{table.caption.1}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{tab:hw-config}{{1}{4}{Experimental hardware and software configuration}{table.caption.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Model Deployment}{4}{subsection.3.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Tool Suite}{4}{subsection.3.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.1}Optimization Variants}{4}{subsubsection.3.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Profiling Methodology}{5}{subsection.3.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces AMDuProf wrapper overhead compared with direct timing. This overhead motivates using direct timing for latency claims and using uProf primarily for PMU signatures.}}{5}{figure.caption.2}\protected@file@percent }
+\newlabel{fig:uprof-overhead}{{1}{5}{AMDuProf wrapper overhead compared with direct timing. This overhead motivates using direct timing for latency claims and using uProf primarily for PMU signatures}{figure.caption.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {4}Infrastructure Validation}{5}{section.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Tokenizer validation: baseline prompt versus stress context. CPU-side instructions and misses scale as expected with prompt complexity.}}{6}{figure.caption.3}\protected@file@percent }
+\newlabel{fig:tokenizer-validation}{{2}{6}{Tokenizer validation: baseline prompt versus stress context. CPU-side instructions and misses scale as expected with prompt complexity}{figure.caption.3}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Single-Step Tool Characterization}{6}{section.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Baseline Comparison Across Tool Classes}{6}{subsection.5.1}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Single-step tool characterization (direct wall timing + AMDuProf PMU counters, refreshed rerun batch).}}{6}{table.caption.4}\protected@file@percent }
+\newlabel{tab:single-step}{{2}{6}{Single-step tool characterization (direct wall timing + AMDuProf PMU counters, refreshed rerun batch)}{table.caption.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Single-step characterization visuals (direct timing + AMDuProf PMU).}}{7}{figure.caption.5}\protected@file@percent }
+\newlabel{fig:single-step-visuals}{{3}{7}{Single-step characterization visuals (direct timing + AMDuProf PMU)}{figure.caption.5}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Run-to-run distribution for direct timings (N=10 per tool). Box plots reveal variance and outliers that are hidden by means alone.}}{7}{figure.caption.6}\protected@file@percent }
+\newlabel{fig:tool-boxplots}{{4}{7}{Run-to-run distribution for direct timings (N=10 per tool). Box plots reveal variance and outliers that are hidden by means alone}{figure.caption.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}Analysis: The Microarchitectural ``Bottleneck Map''}{7}{subsection.5.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Compute-bound tools (Math, JSON):}{7}{paragraph*.7}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Memory-bound tools (DB scan):}{7}{paragraph*.8}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{I/O-bound tools (Directory traversal):}{7}{paragraph*.9}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.3}Optimization Variant Analysis}{8}{subsection.5.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Iterative math parser:}{8}{paragraph*.10}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{AVX2 JSON parser:}{8}{paragraph*.11}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{DB scan variants:}{8}{paragraph*.12}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {6}Multi-Step Workflow Profiling}{8}{section.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Experimental Design}{8}{subsection.6.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Results}{8}{subsection.6.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Multi-step workflow metrics (4-tool chain, ReportFinal Token120; latest batch mean of 3 direct-mode runs).}}{8}{table.caption.13}\protected@file@percent }
+\newlabel{tab:multistep}{{3}{8}{Multi-step workflow metrics (4-tool chain, ReportFinal Token120; latest batch mean of 3 direct-mode runs)}{table.caption.13}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Per-turn breakdown for the canonical multi-step workflow (Token120), showing tool, GPU, and Python overhead contributions.}}{9}{figure.caption.14}\protected@file@percent }
+\newlabel{fig:multistep-breakdown-inline}{{5}{9}{Per-turn breakdown for the canonical multi-step workflow (Token120), showing tool, GPU, and Python overhead contributions}{figure.caption.14}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Pipeline Mode Comparison: LLM vs. Direct}{9}{subsection.6.3}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces LLM-routed vs. direct pipeline execution (4 tool steps; mean of 3 runs).}}{9}{table.caption.15}\protected@file@percent }
+\newlabel{tab:pipeline-compare}{{4}{9}{LLM-routed vs. direct pipeline execution (4 tool steps; mean of 3 runs)}{table.caption.15}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Pipeline-mode comparison: LLM-routed orchestration versus deterministic direct execution.}}{10}{figure.caption.16}\protected@file@percent }
+\newlabel{fig:pipeline-inline}{{6}{10}{Pipeline-mode comparison: LLM-routed orchestration versus deterministic direct execution}{figure.caption.16}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Targeted Optimizations}{10}{section.7}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.1}DB Scan: Software Prefetching}{10}{subsection.7.1}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {5}{\ignorespaces Scaling comparison: baseline vs. prefetch-128 (20 requests, concurrency 4; direct tool timing).}}{10}{table.caption.17}\protected@file@percent }
+\newlabel{tab:scaling}{{5}{10}{Scaling comparison: baseline vs. prefetch-128 (20 requests, concurrency 4; direct tool timing)}{table.caption.17}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces DB optimization behavior in single-step and concurrent regimes.}}{10}{figure.caption.18}\protected@file@percent }
+\newlabel{fig:db-and-scaling-inline}{{7}{10}{DB optimization behavior in single-step and concurrent regimes}{figure.caption.18}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.2}DB Scan: Cache Blocking}{11}{subsection.7.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {6}{\ignorespaces DB scan blocking variants (single-step).}}{11}{table.caption.19}\protected@file@percent }
+\newlabel{tab:db-blocked}{{6}{11}{DB scan blocking variants (single-step)}{table.caption.19}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.3}JSON and Math SIMD Variants}{11}{subsection.7.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Targeted parser optimization comparisons.}}{11}{figure.caption.20}\protected@file@percent }
+\newlabel{fig:parser-variants-inline}{{8}{11}{Targeted parser optimization comparisons}{figure.caption.20}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Scaling Under Concurrency}{11}{section.8}\protected@file@percent }
+\citation{raj2025cpu}
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Pipeline utilization across representative tools. IPC alone is insufficient to infer end-to-end speed; instruction count and miss behavior must be considered together.}}{12}{figure.caption.21}\protected@file@percent }
+\newlabel{fig:pipeline-utilization-inline}{{9}{12}{Pipeline utilization across representative tools. IPC alone is insufficient to infer end-to-end speed; instruction count and miss behavior must be considered together}{figure.caption.21}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {9}Discussion}{12}{section.9}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {9.1}Agentic Tool Kernels as Datacenter Primitives}{12}{subsection.9.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {9.2}Reconciling the CPU-Centric Thesis with End-to-End Results}{12}{subsection.9.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {9.3}Verification Audit of Claimed Improvements}{12}{subsection.9.3}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {7}{\ignorespaces Verification audit from rerun data (latest report batches).}}{13}{table.caption.22}\protected@file@percent }
+\newlabel{tab:verification-audit}{{7}{13}{Verification audit from rerun data (latest report batches)}{table.caption.22}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {9.4}Where Optimization Should Focus}{13}{subsection.9.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {9.5}Limitations}{13}{subsection.9.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {10}Conclusion}{14}{section.10}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {10}{\ignorespaces Four-way comparison of tool classes: total instructions, CPU time, IPC, and microarchitectural misses (log scale).}}{14}{figure.caption.23}\protected@file@percent }
+\newlabel{fig:four-way}{{10}{14}{Four-way comparison of tool classes: total instructions, CPU time, IPC, and microarchitectural misses (log scale)}{figure.caption.23}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {11}{\ignorespaces Narrow Python window versus full request wall time timing semantics, illustrating the importance of measurement scope.}}{15}{figure.caption.24}\protected@file@percent }
+\newlabel{fig:legacy-vs-updated}{{11}{15}{Narrow Python window versus full request wall time timing semantics, illustrating the importance of measurement scope}{figure.caption.24}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {12}{\ignorespaces DB query run stability across all recorded valid rows, showing PMU counter variance under repeated execution.}}{15}{figure.caption.25}\protected@file@percent }
+\newlabel{fig:db-stability}{{12}{15}{DB query run stability across all recorded valid rows, showing PMU counter variance under repeated execution}{figure.caption.25}{}}
+\bibcite{raj2025cpu}{1}
+\bibcite{liao2025kernelevolve}{2}
+\bibcite{zhai2026toolcaching}{3}
+\bibcite{chen2025detecting}{4}
+\gdef \@abspage@last{16}
