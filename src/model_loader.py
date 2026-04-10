@@ -17,6 +17,11 @@ from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 try:
+    from speculative_tool_preexec import SpeculativeToolExecutor
+except Exception:
+    SpeculativeToolExecutor = None
+
+try:
     # Linux-only PMU backend. On Windows this import usually fails.
     from pypapi import events, papi_low as papi
     from pypapi.exceptions import PapiNoEventError
@@ -629,6 +634,8 @@ class GenerateRequest(BaseModel):
     pipeline_mode: str = "llm"
     tool_plan: Optional[List[Dict[str, Any]]] = None
     tool_profile_mode: str = "direct"
+    speculative_tools: bool = False
+    speculative_min_confidence: float = 0.3
 
 
 # The schema defining C++ tool for the LLM
@@ -722,6 +729,22 @@ def generate_text(req: GenerateRequest):
     if tool_profile_mode not in {"direct", "uprof"}:
         raise HTTPException(status_code=400, detail="Unsupported tool_profile_mode")
 
+    speculative_enabled = (
+        req.speculative_tools
+        and pipeline_mode == "llm"
+        and tool_profile_mode == "direct"
+        and SpeculativeToolExecutor is not None
+    )
+    if speculative_enabled and req.tool_variants:
+        non_baseline = [
+            v for v in req.tool_variants.values()
+            if v and v.strip().lower() not in {"baseline"}
+        ]
+        if non_baseline:
+            speculative_enabled = False
+
+    spec_executor = SpeculativeToolExecutor(min_confidence=req.speculative_min_confidence) if speculative_enabled else None
+
     if pipeline_mode == "direct":
         request_start = time.perf_counter()
 
@@ -799,7 +822,15 @@ def generate_text(req: GenerateRequest):
                     "turn_wall_ms": round((time.perf_counter() - turn_start) * 1000, 2),
                     "python_window_ms": 0.0,
                     "gpu_wall_ms": 0.0,
+                    "gpu_cuda_event_ms": 0.0,
+                    "gpu_launch_overhead_ms": 0.0,
                     "parse_fallback_used": False,
+                    "speculative_enabled": False,
+                    "speculative_tool_name": None,
+                    "speculative_launched": False,
+                    "speculative_hit": False,
+                    "speculative_used": False,
+                    "speculative_predicted_args": None,
                 }
             )
 
@@ -861,6 +892,8 @@ def generate_text(req: GenerateRequest):
             "python_window_ms": 0.0,
             "tool_wall_ms": round(total_tool_wall_ms, 2),
             "gpu_wall_ms": 0.0,
+            "gpu_cuda_event_ms": 0.0,
+            "gpu_launch_overhead_ms": 0.0,
             "tool_profile_mode": tool_profile_mode,
             "metrics_valid": metrics_valid,
             "total_cycles": total_cycles,
@@ -869,6 +902,8 @@ def generate_text(req: GenerateRequest):
             "branch_mispredictions": total_branch_misses,
             "llc_misses": total_llc_misses,
             "step_trace": step_traces,
+            "speculation_enabled": False,
+            "speculation_stats": None,
             "csv_logged": (not STRICT_METRICS_MODE) or metrics_valid or tool_profile_mode == "direct",
         }
 
@@ -893,6 +928,8 @@ def generate_text(req: GenerateRequest):
     total_python_window_ms = 0.0
     total_tool_wall_ms = 0.0
     total_gpu_wall_ms = 0.0
+    total_gpu_cuda_event_ms = 0.0
+    total_gpu_launch_overhead_ms = 0.0
 
     tool_output_str = ""
     last_response_text = ""
@@ -901,6 +938,13 @@ def generate_text(req: GenerateRequest):
 
     for turn_idx in range(max_agent_turns):
         turn_start = time.perf_counter()
+
+        speculative_launched = False
+        speculative_tool_name = ""
+        if spec_executor is not None:
+            speculative_tool_name, _ = infer_tool_from_prompt(req.prompt)
+            if speculative_tool_name:
+                speculative_launched = spec_executor.speculate(speculative_tool_name, req.prompt)
 
         # =================================================================
         # [CPU WINDOW 1]: Prompt Assembly & Tokenization
@@ -920,8 +964,11 @@ def generate_text(req: GenerateRequest):
         t1 = time.perf_counter()
         pre_results = COUNTER_BACKEND.stop(evs)
 
-        # --- GPU EXECUTION ---
+        # --- GPU EXECUTION (with CUDA event timing) ---
         gpu_start = time.perf_counter()
+        cuda_event_start = torch.cuda.Event(enable_timing=True)
+        cuda_event_end = torch.cuda.Event(enable_timing=True)
+        cuda_event_start.record()
         with torch.no_grad():
             outputs = model.generate(
                 **inputs,
@@ -929,7 +976,11 @@ def generate_text(req: GenerateRequest):
                 temperature=req.temperature,
                 do_sample=False,
             )
+        cuda_event_end.record()
+        torch.cuda.synchronize()
         gpu_wall_ms = (time.perf_counter() - gpu_start) * 1000
+        gpu_cuda_event_ms = cuda_event_start.elapsed_time(cuda_event_end)
+        gpu_launch_overhead_ms = gpu_wall_ms - gpu_cuda_event_ms
 
         # =================================================================
         # [CPU WINDOW 2]: Serialization & Tool Interception
@@ -958,6 +1009,8 @@ def generate_text(req: GenerateRequest):
         step_python_window_ms = ((t1 - t0) + (t3 - t2)) * 1000
         total_python_window_ms += step_python_window_ms
         total_gpu_wall_ms += gpu_wall_ms
+        total_gpu_cuda_event_ms += gpu_cuda_event_ms
+        total_gpu_launch_overhead_ms += gpu_launch_overhead_ms
 
         tool_candidate = (
             "<tool_call>" in response_text
@@ -985,9 +1038,40 @@ def generate_text(req: GenerateRequest):
             break
 
         print("\n>>> [AGENT TRIGGERED] Tool call detected! Parsing request...")
-        tool_output_str, cpp_metrics, tool_target, tool_stage_wall_ms, tool_variant, uprof_wall_ms = run_tool(
-            tool_name, args, req.tool_variants, tool_profile_mode
-        )
+        speculative_hit = False
+        speculative_used = False
+        speculative_predicted_args = None
+
+        if spec_executor is not None:
+            tool_target = _resolve_tool_target(tool_name, args)
+            tool_variant = "baseline"
+            uprof_wall_ms = 0.0
+            cpp_metrics = None
+            tool_stage_wall_ms = 0.0
+
+            def _run_tool_for_spec(t_name: str, t_args: Dict[str, str]) -> str:
+                nonlocal tool_output_str, cpp_metrics, tool_target, tool_stage_wall_ms, tool_variant, uprof_wall_ms
+                tool_output_str, cpp_metrics, tool_target, tool_stage_wall_ms, tool_variant, uprof_wall_ms = run_tool(
+                    t_name, t_args, req.tool_variants, tool_profile_mode
+                )
+                return tool_output_str
+
+            spec_result = spec_executor.resolve(tool_name, args, run_tool_fn=_run_tool_for_spec)
+            speculative_hit = spec_result.was_hit
+            speculative_used = spec_result.was_used
+            speculative_predicted_args = spec_result.predicted_args
+
+            if spec_result.was_hit:
+                tool_output_str = spec_result.output
+                tool_stage_wall_ms = spec_result.wall_ms
+                tool_target = _resolve_tool_target(tool_name, args)
+                tool_variant = "baseline"
+                cpp_metrics = None
+                uprof_wall_ms = 0.0
+        else:
+            tool_output_str, cpp_metrics, tool_target, tool_stage_wall_ms, tool_variant, uprof_wall_ms = run_tool(
+                tool_name, args, req.tool_variants, tool_profile_mode
+            )
 
         tool_steps_executed += 1
         tool_label = f"{tool_name}:{tool_variant}" if tool_variant != "baseline" else tool_name
@@ -1013,7 +1097,15 @@ def generate_text(req: GenerateRequest):
                 "turn_wall_ms": round((time.perf_counter() - turn_start) * 1000, 2),
                 "python_window_ms": round(step_python_window_ms, 2),
                 "gpu_wall_ms": round(gpu_wall_ms, 2),
+                "gpu_cuda_event_ms": round(gpu_cuda_event_ms, 2),
+                "gpu_launch_overhead_ms": round(gpu_launch_overhead_ms, 2),
                 "parse_fallback_used": step_parse_fallback,
+                "speculative_enabled": spec_executor is not None,
+                "speculative_tool_name": speculative_tool_name,
+                "speculative_launched": speculative_launched,
+                "speculative_hit": speculative_hit,
+                "speculative_used": speculative_used,
+                "speculative_predicted_args": speculative_predicted_args,
             }
         )
 
@@ -1111,6 +1203,8 @@ def generate_text(req: GenerateRequest):
     else:
         response_payload = last_response_text
 
+    spec_stats = spec_executor.get_stats() if spec_executor is not None else None
+
     LAST_RUN = {
         "status": "ok",
         "timestamp": timestamp_str,
@@ -1126,6 +1220,8 @@ def generate_text(req: GenerateRequest):
         "python_window_ms": round(total_python_window_ms, 2),
         "tool_wall_ms": round(total_tool_wall_ms, 2),
         "gpu_wall_ms": round(total_gpu_wall_ms, 2),
+        "gpu_cuda_event_ms": round(total_gpu_cuda_event_ms, 2),
+        "gpu_launch_overhead_ms": round(total_gpu_launch_overhead_ms, 2),
         "tool_profile_mode": tool_profile_mode,
         "metrics_valid": metrics_valid,
         "total_cycles": total_cycles,
@@ -1134,8 +1230,13 @@ def generate_text(req: GenerateRequest):
         "branch_mispredictions": total_branch_misses,
         "llc_misses": total_llc_misses,
         "step_trace": step_traces,
+        "speculation_enabled": spec_executor is not None,
+        "speculation_stats": spec_stats,
         "csv_logged": (not STRICT_METRICS_MODE) or metrics_valid or tool_profile_mode == "direct",
     }
+
+    if spec_executor is not None:
+        spec_executor.shutdown()
 
     return {
         "response": response_payload,

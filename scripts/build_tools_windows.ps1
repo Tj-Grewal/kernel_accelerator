@@ -18,11 +18,16 @@ Write-Host "Using compiler: $cxx"
 & $cxx -std=c++17 -O3 .\tools\calculator\evaluator.cpp -o .\tools\calculator\eval_baseline.exe
 if ($LASTEXITCODE -ne 0) { throw "Failed to build calculator tool." }
 
-& $cxx -std=c++17 -O3 -mavx2 .\tools\calculator\evaluator_avx2.cpp -o .\tools\calculator\eval_avx2.exe
-if ($LASTEXITCODE -ne 0) { throw "Failed to build AVX2 calculator tool." }
+& $cxx -std=c++17 -O3 -mavx2 .\tools\calculator\evaluator_avx2_v2.cpp -o .\tools\calculator\eval_avx2.exe
+if ($LASTEXITCODE -ne 0) { throw "Failed to build AVX2 calculator tool (v2)." }
 
 & $cxx -std=c++17 -O3 .\tools\calculator\evaluator_iterative.cpp -o .\tools\calculator\eval_iterative.exe
 if ($LASTEXITCODE -ne 0) { throw "Failed to build iterative calculator tool." }
+
+& $cxx -std=c++17 -O3 .\tools\noop\noop_baseline.cpp -o .\tools\noop\noop_baseline.exe
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "No-op baseline build failed (optional; used for PMU overhead subtraction)."
+}
 
 & $cxx -std=c++17 -O3 .\tools\io_walker\io_walker.cpp -o .\tools\io_walker\io_walker_baseline.exe
 if ($LASTEXITCODE -ne 0) { throw "Failed to build io_walker tool." }
